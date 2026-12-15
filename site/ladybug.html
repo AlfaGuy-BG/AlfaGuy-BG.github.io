@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0HjDX1kqq8CLg9BflK2IPxwjNKAsa7V7vXWmgF9xSow='; style-src 'sha256-Iz6IfgAZ1Dkb+qZ1FJC/YLbpdulkrKU1OQ7wZea7GEU='; connect-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-y6x827OTh+6GJyqec7zNlX2rxhNk6C3Rh+msDsfpduQ='; style-src 'sha256-Iz6IfgAZ1Dkb+qZ1FJC/YLbpdulkrKU1OQ7wZea7GEU='; connect-src 'none'; base-uri 'none'; form-action 'none'; img-src data: blob:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ladybug demo</title>
 <!--
@@ -316,6 +316,7 @@ function interpret(ev) {
       if (ev.tool === "fetch_url") return { state: "reading", calls: 1, bubble: "Reading web page " + str(a.url, 80), log: ["fetch_url", str(a.url, 80), tier === "network" ? "warn" : ""] };
       const PC = { driver_status: "Checking drivers (up to a minute)", driver_update: "Updating drivers",
                    app_updates: "Checking for app updates", defender_status: "Checking Defender", pc_health: "Checking this PC",
+                   memory_trend: "Looking at apps' memory over time", kernel_leak: "Looking for a leak in Windows or a driver", disk_writes: "Looking at what writes to the drives",security_status: "Checking the security watch", security_timeline: "Reading what happened on this PC", security_changes: "Looking at what starts automatically", security_check: "Looking for anything unusual",app_close: "Asking an app to close",
                    draft_bug_tests: "Drafting tests with the QA Generator (dry run)", sql_databases: "Listing databases",
                    sql_tables: "Looking up tables", sql_columns: "Reading a table's columns", sql_query: "Querying the database",
                    sql_access: "Checking the database login" };
@@ -724,6 +725,13 @@ function startGL(gl) {
   const scaleV = (v, k) => [v[0] * k, v[1] * k, v[2] * k];
 
   let VP, CAM = [0, 1.0, 8.6], CAM_AT = [0, 0.3, 0], rimNow = [0, 0, 0];
+  // smooth transitions (default on); ?smooth=0 keeps the old behaviour for a side-by-side comparison
+  const SMOOTH = params.get("smooth") !== "0";
+  const CAM_SPEED = 4.0, CAM_TURN = 50 * Math.PI / 180;   // the final camera's limits: world units/s, radians/s
+  let camPrev = null;                                       // the last drawn camera [eye, at], for the limiter
+  // the roof hero's limits (SMOOTH): speed on the roof outside the loop and the return from it (world units/s), the
+  // combined turn rate (degrees/s, not while returning from the loop) and the change of the turn rate (degrees/s^2)
+  const HOP_SPEED = 1.6, TURN_RATE = 75, TURN_ACC = 25000;
   // opts: { alpha, mode, spots: {dirs, mirror} }. Opaque parts draw now; shadows, glows and
   // translucent parts queue and draw last without depth writes so they blend over everything.
   const later = [];
@@ -1081,24 +1089,28 @@ function startGL(gl) {
   //      blink, gaze, breath, hero (0..1 costume), shield (0..1), spd (body units per second) }
   function drawBug(B, o) {
     const { col, st, t } = o, out = {};
+    heroDraws++;
     const ks = len(xd(B, [1, 0, 0]));   // the body's scale: limb radii and ribbons are in world units
     const br = (o.breath || 0) * reduce;  // breathing: the shell rises and widens a little
     draw(MESH.sphere, chain(B, T(0, 0.15, 0), S(0.6 * (1 + 0.012 * br), 0.85, 0.55 * (1 + 0.016 * br))), BELLY, BLACK, 0.25);
-    const hero = o.hero || 0, suit = hero > 0.5;
+    // the costume fades in and out over hero 0.25..0.75 (sm = 0..1) instead of switching at 0.5: mask, badge and belt
+    // fade, the eyes change shape gradually, gloves and boots turn gold, the smile turns into the smirk
+    const hero = o.hero || 0, sm = smooth(0.25, 0.75, hero), suit = sm > 0.01;
+    const fade = sm < 0.99 ? { alpha: sm } : {};
     if (suit) {   // chest badge: a black B on a fire emblem with flickering flame tongues; a gold belt
       // badge-local: x = right, -z = up, +y = out of the belly
       const Bd = chain(B, T(0, 0.4, 0.52), RX(Math.PI / 2 - 0.22));
-      draw(MESH.cyl, chain(Bd, S(0.21, 0.03, 0.21)), FIRE_Y, scaleV(FIRE_Y, 0.45), 0.6);
+      draw(MESH.cyl, chain(Bd, S(0.21, 0.03, 0.21)), FIRE_Y, scaleV(FIRE_Y, 0.45), 0.6, fade);
       for (let i = 0; i < 11; i++) {
         const a = i / 11 * Math.PI * 2 + 0.3, up = Math.max(0, -Math.sin(a));   // longer tongues toward the top
         const L = (0.06 + 0.08 * up) * (1 + 0.2 * Math.sin(t * 9 + i * 1.7) * reduce), c = i % 2 ? FIRE_O : FIRE_R;
-        draw(MESH.sphere, chain(Bd, RY(-a), T(0.2 + L * 0.45, -0.004, 0), S(L, 0.012, 0.035 + 0.012 * up)), c, scaleV(c, 0.7), 0.4);
+        draw(MESH.sphere, chain(Bd, RY(-a), T(0.2 + L * 0.45, -0.004, 0), S(L, 0.012, 0.035 + 0.012 * up)), c, scaleV(c, 0.7), 0.4, fade);
       }
       const at2 = (x, up) => T(x, 0.03, -up);
-      draw(MESH.box, chain(Bd, at2(-0.06, 0), S(0.06, 0.04, 0.3)), INK, BLACK, 0.5);                      // stem
-      draw(MESH.halfRing, chain(Bd, at2(-0.06, 0.072), S(0.095, 0.16, 0.072)), INK, BLACK, 0.5);          // upper bowl
-      draw(MESH.halfRing, chain(Bd, at2(-0.06, -0.07), S(0.11, 0.16, 0.078)), INK, BLACK, 0.5);           // lower bowl
-      draw(MESH.ring, chain(B, T(0, -0.3, 0.0), S(0.515, 0.7, 0.47)), GOLD, scaleV(GOLD, 0.1), 0.8);
+      draw(MESH.box, chain(Bd, at2(-0.06, 0), S(0.06, 0.04, 0.3)), INK, BLACK, 0.5, fade);                      // stem
+      draw(MESH.halfRing, chain(Bd, at2(-0.06, 0.072), S(0.095, 0.16, 0.072)), INK, BLACK, 0.5, fade);          // upper bowl
+      draw(MESH.halfRing, chain(Bd, at2(-0.06, -0.07), S(0.11, 0.16, 0.078)), INK, BLACK, 0.5, fade);           // lower bowl
+      draw(MESH.ring, chain(B, T(0, -0.3, 0.0), S(0.515, 0.7, 0.47)), GOLD, scaleV(GOLD, 0.1), 0.8, fade);
     }
     for (const sx of [-1, 1]) {
       const open = o.open * reduce;
@@ -1123,47 +1135,57 @@ function startGL(gl) {
     const eyeY = st === "done" ? 0.11 : st === "stuck" ? 0.02 : 0.07;
     if (suit) {   // the mask (shaped, with eye holes), knotted at the back with two tails
       const M = chain(H, T(0, eyeY - 0.07, 0));
-      draw(MASK_MESH, M, MASK_C, BLACK, 0.15, { rim: [0.12, 0.12, 0.15] });
+      const maskO = { rim: [0.12, 0.12, 0.15], ...fade };
+      draw(MASK_MESH, M, MASK_C, BLACK, 0.15, maskO);
       const knot = [0, 0.09, -0.6];
-      draw(MESH.sphere, chain(M, T(...knot), S(0.09, 0.075, 0.06)), MASK_C, BLACK, 0.15, { rim: [0.12, 0.12, 0.15] });
+      draw(MESH.sphere, chain(M, T(...knot), S(0.09, 0.075, 0.06)), MASK_C, BLACK, 0.15, maskO);
       for (const k of [-1, 1]) {   // the tails flutter, harder when it flies
         let prev = xf(M, knot);
         for (let j = 1; j <= 4; j++) {
           const wave = Math.sin(t * (6 + 5 * (o.spd || 0)) - j * 1.2 + k) * 0.03 * j * (0.4 + Math.min(1.5, o.spd || 0)) * reduce;
           const q = xf(M, [k * (0.04 + 0.05 * j) + wave * 0.5, 0.09 - 0.05 * j, -0.6 - 0.08 * j + wave]);
-          draw(MESH.cyl, segM(prev, q, 0.026 * ks), MASK_C, BLACK, 0.15, { rim: [0.12, 0.12, 0.15] }); prev = q;
+          draw(MESH.cyl, segM(prev, q, 0.026 * ks), MASK_C, BLACK, 0.15, maskO); prev = q;
         }
       }
     }
     // eyes: through the mask they are narrower and slanted (inner corners down): watchful, a little mysterious
-    const ez = suit ? 0.04 : 0, eh = suit ? 0.55 : 1;
+    const ez = 0.04 * sm, eh = lerp(1, 0.55, sm);
     for (const sx of [-1, 1]) {
       // pupils follow the gaze; the highlights mostly stay put (they reflect the light, not the look)
       const px = sx * 0.22 + gx * 0.045, py = eyeY + gy * 0.035 * blink * eh, hx = sx * 0.22 + gx * 0.012;
-      const E = chain(H, T(0, 0, ez), T(sx * 0.22, eyeY, 0), RZ(suit ? sx * 0.22 : 0), T(-sx * 0.22, -eyeY, 0));
-      draw(MESH.sphere, chain(E, T(sx * 0.22, eyeY, 0.42), S(suit ? 0.16 : 0.17, 0.21 * blink * eh, 0.12)), EYE, BLACK, 0.9);
+      const E = chain(H, T(0, 0, ez), T(sx * 0.22, eyeY, 0), RZ(sx * 0.22 * sm), T(-sx * 0.22, -eyeY, 0));
+      draw(MESH.sphere, chain(E, T(sx * 0.22, eyeY, 0.42), S(lerp(0.17, 0.16, sm), 0.21 * blink * eh, 0.12)), EYE, BLACK, 0.9);
       if (suit)   // a heavy upper lid: the mask's edge over the eye, for the narrowed, watchful look
-        draw(MESH.sphere, chain(E, T(sx * 0.22, eyeY + 0.085 * eh, 0.425), S(0.185, 0.075, 0.125)), MASK_C, BLACK, 0.15, { rim: [0.12, 0.12, 0.15] });
+        draw(MESH.sphere, chain(E, T(sx * 0.22, eyeY + 0.085 * eh, 0.425), S(0.185, 0.075, 0.125)), MASK_C, BLACK, 0.15, { rim: [0.12, 0.12, 0.15], ...fade });
       draw(MESH.sphere, chain(E, T(px - sx * 0.01, py - 0.02 * eh, 0.51), S(0.095, 0.115 * blink * eh, 0.045)), DARK, scaleV(col, 0.3), 1.0);
       draw(MESH.sphere, chain(E, T(hx + 0.035, eyeY + 0.03 * eh, 0.555), S(0.036 * blink * eh)), EYE, scaleV(EYE, 0.8), 0);
-      if (!suit) {
-        draw(MESH.sphere, chain(E, T(hx - 0.027, eyeY - 0.055, 0.55), S(0.016 * blink)), EYE, scaleV(EYE, 0.8), 0);
-        draw(MESH.sphere, chain(H, T(sx * 0.38, -0.14, 0.37), S(0.09, 0.05, 0.035)), CHEEK, scaleV(CHEEK, 0.35), 0.2);
+      if (sm < 0.99) {   // the second highlight and the blush shrink away under the mask
+        const n = 1 - sm;
+        draw(MESH.sphere, chain(E, T(hx - 0.027, eyeY - 0.055, 0.55), S(0.016 * blink * n)), EYE, scaleV(EYE, 0.8), 0);
+        draw(MESH.sphere, chain(H, T(sx * 0.38, -0.14, 0.37), S(0.09 * n, 0.05 * n, 0.035)), CHEEK, scaleV(CHEEK, 0.35), 0.2);
       }
     }
-    draw(MESH.smile, o.sad ? chain(H, T(0, -0.24, 0.52), RX(-Math.PI / 2), S(0.08))
-                     : suit ? chain(H, T(0.06, -0.14, 0.53), RZ(0.3), RX(Math.PI / 2), S(0.07, 0.07, 0.05))   // smirk
-                           : chain(H, T(0, -0.12, 0.535), RX(Math.PI / 2), S(st === "done" || o.shades > 0.5 ? 0.115 : 0.09)),
-         CHEEK, scaleV(CHEEK, 0.25), 0.3);
+    // the smile widens with the sunglasses (and when done); with the costume it crossfades into the smirk
+    const grin = st === "done" ? 1 : smooth(0.2, 0.8, o.shades || 0);
+    if (o.sad) draw(MESH.smile, chain(H, T(0, -0.24, 0.52), RX(-Math.PI / 2), S(0.08)), CHEEK, scaleV(CHEEK, 0.25), 0.3);
+    else {
+      if (sm > 0.01) draw(MESH.smile, chain(H, T(0.06, -0.14, 0.53), RZ(0.3), RX(Math.PI / 2), S(0.07, 0.07, 0.05)),   // smirk
+                          CHEEK, scaleV(CHEEK, 0.25), 0.3, fade);
+      if (sm < 0.99) draw(MESH.smile, chain(H, T(0, -0.12, 0.535), RX(Math.PI / 2), S(lerp(0.09, 0.115, grin))),
+                          CHEEK, scaleV(CHEEK, 0.25), 0.3, sm > 0.01 ? { alpha: 1 - sm } : {});
+    }
     if (o.talk > 0.02 && !o.sad)   // speaking: the mouth opens with the loudness of the voice
-      draw(MESH.sphere, chain(H, T(suit ? 0.06 : 0, -0.155, 0.515), S(0.07, 0.01 + 0.055 * o.talk, 0.03)), DARK, BLACK, 0.1);
-    if (o.shades > 0.01) {  // sunglasses: two glossy lenses, a bridge and temples (scaled in by o.shades)
-      const g = o.shades;
+      draw(MESH.sphere, chain(H, T(0.06 * sm, -0.155, 0.515), S(0.07, 0.01 + 0.055 * o.talk, 0.03)), DARK, BLACK, 0.1);
+    if (o.shades > 0.01) {
+      // sunglasses: they grow in pushed up on the forehead, then slide down over the eyes (and back up when taken
+      // off): the whole pair turns about the head's centre, so it follows the curve of the head
+      const g = o.shades, a = smooth(0, 0.45, g), slide = smooth(0.3, 1, g);
+      const G = chain(H, RX(-0.62 * (1 - slide)));
       for (const sx of [-1, 1]) {
-        draw(MESH.sphere, chain(H, T(sx * 0.22, 0.08, 0.6), S(0.2 * g, 0.15 * g, 0.05)), SHADES, scaleV(SEA, 0.12), 1.0);
-        if (g > 0.6) draw(MESH.cyl, segM(xf(H, [sx * 0.41, 0.11, 0.55]), xf(H, [sx * 0.58, 0.13, 0.05]), 0.018), SHADES, BLACK, 0.8);
+        draw(MESH.sphere, chain(G, T(sx * 0.22, 0.08, 0.6), S(0.2 * a, 0.15 * a, 0.05 * a)), SHADES, scaleV(SEA, 0.12), 1.0);
+        draw(MESH.cyl, segM(xf(G, [sx * 0.41, 0.11, 0.55]), xf(G, [sx * 0.58, 0.13, 0.05]), 0.018 * a), SHADES, BLACK, 0.8);
       }
-      if (g > 0.6) draw(MESH.cyl, segM(xf(H, [-0.05, 0.12, 0.64]), xf(H, [0.05, 0.12, 0.64]), 0.02), SHADES, BLACK, 0.8);
+      draw(MESH.cyl, segM(xf(G, [-0.05, 0.12, 0.64]), xf(G, [0.05, 0.12, 0.64]), 0.02 * a), SHADES, BLACK, 0.8);
     }
     updateAntennae(H);
     for (const sx of [-1, 1]) {
@@ -1185,13 +1207,13 @@ function startGL(gl) {
     // legs and four arms, all by IK toward their targets
     for (const sx of [-1, 1]) {
       const fe = limb(xf(B, HIP(sx)), xf(B, o.feet[sx]), 0.3 * ks, 0.34 * ks, xd(B, [0, 0.2, 1]), 0.05 * ks, LIMB);
-      draw(MESH.sphere, chain(at(B, fe), T(0, 0, 0.05), S(0.1, 0.055, 0.15)), suit ? GOLD : LIMB, BLACK, 0.5);   // boots
+      draw(MESH.sphere, chain(at(B, fe), T(0, 0, 0.05), S(0.1, 0.055, 0.15)), lerpV(LIMB, GOLD, sm), BLACK, 0.5);   // boots
       const h = o.hands[sx];
       const rk = h.reach || 1;   // a cartoon stretch for a long point (1 = the normal arm)
       out[sx] = limb(xf(B, SHOULDER(sx)), xf(B, h.up), 0.28 * ks * rk, 0.28 * ks * rk, xd(B, [sx * 0.6, -0.5, -0.6]), 0.045 * ks, LIMB);
-      draw(MESH.sphere, chain(T(...out[sx]), S((suit ? 0.085 : 0.075) * ks)), suit ? GOLD : LIMB, st === "waiting" && sx === 1 ? scaleV(col, 0.5) : BLACK, 0.5);
+      draw(MESH.sphere, chain(T(...out[sx]), S(lerp(0.075, 0.085, sm) * ks)), lerpV(LIMB, GOLD, sm), st === "waiting" && sx === 1 ? scaleV(col, 0.5) : BLACK, 0.5);
       const lo = limb(xf(B, SHOULDER2(sx)), xf(B, h.low), 0.26 * ks, 0.26 * ks, xd(B, [sx * 0.7, -0.4, -0.5]), 0.04 * ks, LIMB);
-      draw(MESH.sphere, chain(T(...lo), S((suit ? 0.075 : 0.065) * ks)), suit ? GOLD : LIMB, BLACK, 0.5);   // gloves
+      draw(MESH.sphere, chain(T(...lo), S(lerp(0.065, 0.075, sm) * ks)), lerpV(LIMB, GOLD, sm), BLACK, 0.5);   // gloves
     }
     if (hero > 0.02) drawCape(B, o);
     if (o.shield > 0.02) {   // blocked: a red force field in front of the crossed arms, flashing and fading
@@ -1423,6 +1445,56 @@ function startGL(gl) {
   // up/out measured with tests/ui/beach_checks.js: the shell rests on the seat cushion and settles ~0.02 into the backrest
   const LIE = { neck: 0.16, pitch: 0.42, up: 0.26, out: 0.84 };
   const FLY_S = 5.1;   // the trip from the roof to lying on the sunbed, in seconds
+  // SMOOTH lift-off: the rise takes RISE_T from every starting point (no stretching by distance), the hover HOVER_T,
+  // so the glide starts at 2.1 s as before. The rise's speed is a trapezoid (cosine ramps of LIFT_RAMP at both ends,
+  // constant between) over a low arc; from standing it turns at most FLY_TURN degrees/s.
+  const RISE_T = 1.5, HOVER_T = 0.6, LIFT_RAMP = 0.3, LIFT_ARC = 0.08, FLY_TURN = 85;
+  const liftFrac = (s) => {   // 0..1 over the rise
+    const T = RISE_T, r = LIFT_RAMP, vp = 1 / (T - r), x = Math.min(T, Math.max(0, s));
+    const ramp = (q) => vp * (q / 2 - r / (2 * Math.PI) * Math.sin(Math.PI * q / r));
+    return x < r ? ramp(x) : x > T - r ? 1 - ramp(T - x) : vp * (r / 2 + x - r);
+  };
+  const hoverWob = (s) => {   // one full wobble cycle over the hover (x, y, yaw), zero at both ends
+    const h0 = (s - RISE_T) / HOVER_T, k = HOVER_T / 0.95;
+    if (h0 <= 0 || h0 >= 1) return [0, 0, 0];
+    // eased phase: speed and acceleration 0 at both ends, so the hover starts from the rise's rest and hands over to
+    // the glide (which starts at rest) without a kink in the speed
+    const h = h0 - Math.sin(2 * Math.PI * h0) / (2 * Math.PI);
+    return [Math.sin(h * Math.PI * 2) * 0.12 * k, Math.sin(h * Math.PI * 4) * 0.06 * k, Math.sin(h * Math.PI * 2) * 0.15 * k];
+  };
+  // F = cur.fly: from p0 with velocity v0 to the hover point pH. The v0 term is a Hermite basis s*(1-u)^3: slope 1 at
+  // the start, and position, speed and acceleration 0 at the end of the rise (it arrives at pH at rest)
+  const liftPath = (F, pH, s) => {
+    if (s >= RISE_T) { const o = hoverWob(s); return [pH[0] + o[0], pH[1] + o[1], pH[2]]; }
+    const e = liftFrac(s), u = Math.max(0, s) / RISE_T, hv = s * (1 - u) ** 3;
+    return [0, 1, 2].map((i) => F.p0[i] + (pH[i] - F.p0[i]) * e + F.v0[i] * hv + (i === 1 ? Math.sin(Math.PI * e) * LIFT_ARC : 0));
+  };
+  // SMOOTH leaving the beach: one hero blended over RET_T seconds from the last drawn frame (on the bed, mid-trip) to
+  // standing on the pad; pose, size, camera and --chill ease together. The frame blend: position and size lerped,
+  // the rotation slerped (a body frame is a rotation with a uniform scale)
+  const RET_T = 1.8;
+  const quatOf = (B, s) => {
+    const m00 = B[0] / s, m10 = B[1] / s, m20 = B[2] / s, m01 = B[4] / s, m11 = B[5] / s, m21 = B[6] / s,
+          m02 = B[8] / s, m12 = B[9] / s, m22 = B[10] / s, tr = m00 + m11 + m22;
+    if (tr > 0) { const q = Math.sqrt(tr + 1) * 2; return [(m21 - m12) / q, (m02 - m20) / q, (m10 - m01) / q, q / 4]; }
+    if (m00 > m11 && m00 > m22) { const q = Math.sqrt(1 + m00 - m11 - m22) * 2; return [q / 4, (m01 + m10) / q, (m02 + m20) / q, (m21 - m12) / q]; }
+    if (m11 > m22) { const q = Math.sqrt(1 + m11 - m00 - m22) * 2; return [(m01 + m10) / q, q / 4, (m12 + m21) / q, (m02 - m20) / q]; }
+    const q = Math.sqrt(1 + m22 - m00 - m11) * 2; return [(m02 + m20) / q, (m12 + m21) / q, q / 4, (m10 - m01) / q];
+  };
+  const blendFrame = (A, B, e) => {
+    const sa = Math.hypot(A[0], A[1], A[2]), sb = Math.hypot(B[0], B[1], B[2]), qa = quatOf(A, sa);
+    let qb = quatOf(B, sb), d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (d < 0) { qb = qb.map((x) => -x); d = -d; }
+    let wa = 1 - e, wb = e;
+    if (d < 0.9995) { const th = Math.acos(d), sn = Math.sin(th); wa = Math.sin((1 - e) * th) / sn; wb = Math.sin(e * th) / sn; }
+    const q = [0, 1, 2, 3].map((i) => qa[i] * wa + qb[i] * wb), n = Math.hypot(...q), [x, y, z, w] = q.map((v) => v / n);
+    const s = lerp(sa, sb, e), M = new Float32Array(16);
+    M.set([(1 - 2 * (y * y + z * z)) * s, 2 * (x * y + z * w) * s, 2 * (x * z - y * w) * s, 0,
+           2 * (x * y - z * w) * s, (1 - 2 * (x * x + z * z)) * s, 2 * (y * z + x * w) * s, 0,
+           2 * (x * z + y * w) * s, 2 * (y * z - x * w) * s, (1 - 2 * (x * x + y * y)) * s, 0,
+           lerp(A[12], B[12], e), lerp(A[13], B[13], e), lerp(A[14], B[14], e), 1]);
+    return M;
+  };
   const lieFrame = (G, t) => chain(G, T(...BED.pos), RY(BED.yaw), T(...sc(BED.pivot, BED.scale)), RX(BED.back),
                                    T(0, (LIE.up + Math.sin(t * 1.4) * 0.008 * reduce) * BEACH_K, LIE.out * BUG_K), S(BUG_K));
   // feet resting on the seat cushion a little in front of each hip, as body-local points of the lying bug
@@ -1475,14 +1547,18 @@ function startGL(gl) {
   const cur = { color: STATES.idle.color.slice(), pose: POSE.idle.slice(), chill: 1, crate: 0, talk: 0, paper: 0, shield: 0, fly: null, restT: -10,
                 p: null, v: [0, 0, 0], yaw: -0.3, pitch: 0, roll: 0, wide: 0,
                 hands: { 1: handTargets("idle", 0, 1), [-1]: handTargets("idle", 0, -1) }, reach: { 1: 1, [-1]: 1 } };
-  let lastT = 0;
+  let lastT = 0, heroDraws = 0;   // hero bodies drawn in the current frame (?debug=1: A.draws)
+  // every hero draw goes through here: the last drawn frame and its options are where leaving the beach starts from
+  const heroDrawn = (B, o) => { cur.last = B; cur.lastO = o; return drawBug(B, o); };
   const hero = { clock: 0, ph: 0, wp: -1, env: 0 };   // flight loop clock and phase, whirlwind progress
   const stage = $("stage");
 
   // DECISION: the drawing resolution follows the frame rate. why -> almost all the cost is filling pixels (the
   //   script takes ~1 ms a frame); a full-screen window on a high-DPI display is ~6x the pixels of a small one and
   //   stutters. So: at most ~2.4 MP, and lower (down to 55%) while frames come slower than ~45/s, back up when fast.
-  const MAX_PX = 2.4e6, perf = { q: 1, acc: 0, n: 0, wait: 0, last: 0 };
+  //   Never below MIN_PX: a small canvas (the avatar panel beside the chat is ~0.2 MP) costs next to nothing to fill,
+  //   so slow frames there have another cause, and lowering the resolution would only blur it.
+  const MAX_PX = 2.4e6, MIN_PX = 1e6, perf = { q: 1, acc: 0, n: 0, wait: 0, last: 0, fps: 0 };
   function adapt(now) {   // real time between frames (the animation's own step is capped, so it can't tell)
     const gap = (now - perf.last) / 1000;
     perf.last = now;
@@ -1494,7 +1570,7 @@ function startGL(gl) {
     perf.acc += gap; perf.n++;
     if (perf.acc < 1) return;   // judge once a second
     const avg = perf.acc / perf.n;
-    perf.acc = perf.n = 0;
+    perf.acc = perf.n = 0; perf.fps = 1 / avg;
     if (perf.wait > 0) { perf.wait--; return; }
     if (avg > 1 / 45 && perf.q > 0.55) { perf.q = Math.max(0.55, perf.q * 0.85); perf.wait = 2; }
     else if (avg < 1 / 57 && perf.q < 1) { perf.q = Math.min(1, perf.q * 1.08); perf.wait = 4; }
@@ -1503,7 +1579,8 @@ function startGL(gl) {
   const fovFor = (aspect) => 2 * Math.atan(Math.tan(0.31) * Math.max(1, 1.4 / aspect));
   function resize() {
     const css = Math.max(1, canvas.clientWidth * canvas.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PX / css)) * perf.q;
+    const full = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PX / css));
+    const dpr = full * Math.min(1, Math.max(perf.q, Math.sqrt(MIN_PX / (css * full * full))));
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr)), h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h);
@@ -1542,7 +1619,8 @@ function startGL(gl) {
                        ww = m[3] * w[0] + m[7] * w[1] + m[11] * w[2] + m[15];
                  return [x / ww, y / ww]; } };
     },
-    get bug() { return dbg.bug; }, get fly() { return cur.fly; }, get quality() { return perf.q; },
+    get bug() { return dbg.bug; }, get fly() { return cur.fly; }, get quality() { return perf.q; }, get fps() { return perf.fps; }, get draws() { return heroDraws; },
+    get cam() { return CAM.slice(); }, get camAt() { return CAM_AT.slice(); },   // read-only copies of the camera
     feedFrames(ms, count) { for (let i = 0; i < count; i++) adaptGap(ms / 1000); return perf.q; },
     manual(on) { dbg.manual = !!on; simNow = on ? performance.now() : null; },
     advance(seconds, each, fps = 60) {
@@ -1558,9 +1636,12 @@ function startGL(gl) {
     resize();
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const t = now / 1000, dt = Math.min(0.05, Math.max(0, t - lastT)), st = ui.state, age = (now - ui.since) / 1000;
-    lastT = t; frameDt = dt; adapt(now);
+    lastT = t; frameDt = dt; adapt(now); heroDraws = 0;
     const k = 1 - Math.pow(0.0015, 1 / 60);  // ~frame-rate independent enough at 60fps
-    const blink = blinkAmount(t), breath = Math.sin(t * (st === "thinking" ? 2.1 : 1.65));
+    // breathing: faster while thinking; with SMOOTH its phase runs on (no jump of the body when the rate changes)
+    const breathF = st === "thinking" ? 2.1 : 1.65;
+    cur.breathPh = SMOOTH ? (cur.breathPh ?? t * breathF) + dt * breathF : t * breathF;
+    const blink = blinkAmount(t), breath = Math.sin(cur.breathPh);
     updateGaze(t, st, dt);
     const gaze = life.gaze;
     cur.pose = lerpV(cur.pose, POSE[st], k * 1.6);
@@ -1569,17 +1650,36 @@ function startGL(gl) {
     rimNow = col; gl.uniform3fv(U.uRim, col); gl.uniform3fv(U.uSpotColor, SPOT); gl.uniform1f(U.uSpotCos, 0.965);
 
     // chilling = idle, or a while after finishing. Going to chill from work is a short flight
-    // (lift off the roof, hover while the scenes swap, glide down onto the sunbed); back to work is a quick "poof".
+    // (lift off the roof, hover while the scenes swap, glide down onto the sunbed); back to work is a RET_T blend to the pad (a quick "poof" with ?smooth=0).
     const chillTarget = st === "idle" || (st === "done" && age > 6) ? 1 : 0;
-    if (chillTarget && !cur.fly && cur.chill < 0.02) cur.fly = { t0: t, p0: (cur.p || [HOME[0], Y0 + HIP_H * HS, HOME[1]]).slice(), yaw0: cur.yaw };
+    if (SMOOTH && !chillTarget && !cur.back && (cur.fly || cur.chill > 1e-3)) {
+      // leaving the beach (from the bed or mid-trip): a blend from the last drawn hero to the pad (cur.back). A state
+      // that chills again meanwhile lets the blend finish and then lifts off from the pad.
+      const o0 = cur.lastO || { hands: lieHands(), feet: lieFeet(), neck: LIE.neck, headPitch: LIE.pitch, shades: 1, hero: 0 };
+      const h = o0.hands, f = o0.feet;
+      cur.back = { t0: t - dt, B0: Float32Array.from(cur.last || lieFrame(I(), t)), chill0: cur.chill,
+                   o0: { ...o0, hands: { 1: { ...h[1] }, [-1]: { ...h[-1] } }, feet: { 1: f[1].slice(), [-1]: f[-1].slice() } } };
+      cur.fly = null;
+    }
+    if (chillTarget && !cur.fly && !cur.back && cur.chill < 0.02) {
+      const p0 = (cur.p || [HOME[0], Y0 + HIP_H * HS, HOME[1]]).slice();
+      cur.fly = { t0: t, p0, yaw0: cur.yaw };
+      if (SMOOTH) {   // the lift-off starts from the last drawn roof pose, its velocity and its turn rate
+        const v0 = (cur.v || [0, 0, 0]).slice();
+        Object.assign(cur.fly, { t0: t - dt, p0: (cur.pDrawn || p0).slice(), v0, moving: len(v0) > 0.4,
+                                 yaw: cur.yaw, pitch: cur.pitch, roll: cur.roll, w: (cur.w || [0, 0, 0]).slice(), vYaw: cur.yaw });
+      }
+    }
     if (!chillTarget && cur.fly) cur.fly = null;
     const fs = cur.fly ? Math.min(FLY_S, t - cur.fly.t0) : 0;   // seconds into the trip to the beach
-    let workS, beachS;
+    let workS, beachS, retE = 0;
     if (cur.fly) {
       cur.chill = smooth(0.76, 2.28, fs);
       workS = 1 - smooth(0.95, 1.71, fs); beachS = smooth(1.52, 2.28, fs);
     } else {
-      cur.chill = lerp(cur.chill, chillTarget, k * 0.7);
+      if (cur.back) { retE = smooth(0, RET_T, t - cur.back.t0); cur.chill = cur.back.chill0 * (1 - retE); }
+      else if (SMOOTH) cur.chill = lerp(cur.chill, chillTarget, 1 - Math.exp(-dt * 4.5));
+      else cur.chill = lerp(cur.chill, chillTarget, k * 0.7);
       workS = Math.min(1, Math.max(0, (0.5 - cur.chill) * 2)); beachS = Math.min(1, Math.max(0, (cur.chill - 0.5) * 2));
     }
     const ease = (x) => 1 - Math.pow(1 - x, 3);
@@ -1587,6 +1687,14 @@ function startGL(gl) {
     // camera: close on the roof; wide and slowly swinging round while the hero flies its loop (it stays wide
     // until the hero is back on the pad); the beach view when chilling
     const home = [HOME[0], Y0 + HIP_H * HS, HOME[1]];
+    if (cur.back) {   // the roof hero waits still on the pad (not drawn) until the blend hands over to it
+      Object.assign(cur, { p: home.slice(), v: [0, 0, 0], yaw: -0.3, pitch: 0, roll: 0, rollT: 0, w: [0, 0, 0],
+                           inLoop: false, ret: false, trip: false });
+      if (retE >= 1) {
+        cur.back = null;
+        for (const sx of [-1, 1]) { const h = handTargets(st, t, sx); cur.hands[sx] = { up: h.up, low: h.low, reach: 1 }; cur.reach[sx] = 1; }
+      }
+    }
     // an approval waiting in the chat panel: the hero hops over to the edge of the view next to the panel and points
     // at it; the trip back to the pad counts as part of it (the camera stays close for both)
     const presenting = ui.point && st === "waiting";
@@ -1607,6 +1715,20 @@ function startGL(gl) {
     const wideAt = lerpV([0, Y0 + 2.4, LOOP.cz], cur.p || roofAt, 0.6);
     CAM = lerpV(lerpV(roofEye, wideEye, wd), BEACH_EYE, cur.chill);
     CAM_AT = lerpV(lerpV(roofAt, wideAt, wd), BEACH_AT, cur.chill);
+    if (SMOOTH && camPrev) {
+      // a limiter on the final camera, scaled by dt: the eye moves at most CAM_SPEED and the view direction turns at
+      // most CAM_TURN per second; below the limits (every scene at rest) the blends above pass through unchanged
+      const [pEye, pAt] = camPrev, step = sub(CAM, pEye), d = len(step), maxD = CAM_SPEED * dt;
+      if (d > maxD) CAM = [pEye[0] + step[0] * maxD / d, pEye[1] + step[1] * maxD / d, pEye[2] + step[2] * maxD / d];
+      const look = sub(CAM_AT, CAM), dist = len(look), dNew = norm(look), dOld = norm(sub(pAt, pEye));
+      const a = Math.acos(Math.min(1, Math.max(-1, dot(dOld, dNew)))), maxA = CAM_TURN * dt;
+      if (a > maxA && Math.sin(a) > 1e-6) {
+        const wo = Math.sin(a - maxA) / Math.sin(a), wn = Math.sin(maxA) / Math.sin(a);
+        const dir = norm([dOld[0] * wo + dNew[0] * wn, dOld[1] * wo + dNew[1] * wn, dOld[2] * wo + dNew[2] * wn]);
+        CAM_AT = [CAM[0] + dir[0] * dist, CAM[1] + dir[1] * dist, CAM[2] + dir[2] * dist];
+      }
+    }
+    camPrev = [CAM.slice(), CAM_AT.slice()];
     resize();
     gl.uniformMatrix4fv(U.uVP, false, VP); gl.uniform3fv(U.uCam, CAM);
     const pulse = st === "waiting" ? (Math.sin(t * 10) > 0 ? 1.6 : 0.3) : st === "thinking" ? 0.9 + 0.6 * Math.sin(t * 5) : 1.0;
@@ -1621,7 +1743,7 @@ function startGL(gl) {
       // the big flight loop with a whirlwind every half lap; otherwise on the pad (thinking stays on the ground).
       // DECISION: a big loop through the city, not laps on the roof. why -> laps read as pacing in circles.
       let tgt = (presenting ? spot : home).slice(), omega = 4;
-      if (st === "moving") {
+      if (st === "moving" && !cur.back) {   // the loop starts from the pad once the return blend is over
         hero.clock += dt * reduce;
         const cyc = hero.clock % (FLY_T + WHIRL_T);
         hero.wp = cyc > FLY_T ? (cyc - FLY_T) / WHIRL_T : -1;   // whirlwind progress 0..1, or -1 while flying
@@ -1640,9 +1762,19 @@ function startGL(gl) {
       }
       const prevV = cur.v;
       cur.v = add(cur.v, sc(sub(sc(sub(tgt, cur.p), omega * omega), sc(cur.v, 2 * omega)), dt));
+      if (SMOOTH) {   // the return from the loop: from the loop's end until it has nearly stopped (the quick spring home)
+        const hs0 = Math.hypot(cur.v[0], cur.v[2]);
+        if (st === "moving") { cur.inLoop = true; cur.ret = false; }
+        else if (cur.inLoop) { cur.inLoop = false; cur.ret = hs0 > 0.4; }
+        if (cur.ret && hs0 < 0.4) cur.ret = false;
+        // anywhere else on the roof (the hop to the panel and back) the speed is clamped, the same at every frame rate
+        const v = len(cur.v);
+        if (st !== "moving" && !cur.ret && v > HOP_SPEED) cur.v = sc(cur.v, HOP_SPEED / v);
+      }
       cur.p = add(cur.p, sc(cur.v, dt));
       const acc = dt > 0 ? sc(sub(cur.v, prevV), 1 / dt) : [0, 0, 0];
       const hs = Math.hypot(cur.v[0], cur.v[2]), whirl = hero.env;
+      const yaw0 = cur.yaw, pitch0 = cur.pitch, roll0 = cur.roll;
       if (whirl > 0.02) cur.yaw = wrapA(cur.yaw + dt * 17 * whirl * reduce);   // the whirlwind: a fast spin on the spot
       // whenever it travels (also flying back to the pad) it faces where it goes, so the cape trails behind
       else cur.yaw = angLerp(cur.yaw, hs > 0.4 ? Math.atan2(cur.v[0], cur.v[2]) : -0.3, 1 - Math.exp(-dt * (hs > 0.4 ? 8 : 5)));
@@ -1655,7 +1787,28 @@ function startGL(gl) {
       }
       const right = [Math.cos(cur.yaw), 0, -Math.sin(cur.yaw)];   // lean into the flight, bank into turns; toward the panel
       cur.pitch = lerp(cur.pitch, st === "stuck" ? 0.25 : Math.min(0.45, hs * 0.18) * (1 - whirl), 1 - Math.exp(-dt * 4));
-      cur.roll = lerp(cur.roll, clampN(-dot(acc, right) * 0.12, 0.6) * (1 - whirl) - (pdir ? 0.13 * pside : 0), 1 - Math.exp(-dt * 4));
+      const rollTgt = clampN(-dot(acc, right) * 0.12, 0.6) * (1 - whirl) - (pdir ? 0.13 * pside : 0);
+      // with SMOOTH the bank's target (it follows the acceleration, which can step) is eased first, so the roll's rate
+      // ramps up instead of jumping on the first frame of a change
+      cur.rollT = SMOOTH ? lerp(cur.rollT ?? rollTgt, rollTgt, 1 - Math.exp(-dt * 12)) : rollTgt;
+      cur.roll = lerp(cur.roll, cur.rollT, 1 - Math.exp(-dt * 4));
+      if (SMOOTH && dt > 0) {
+        // the turn: the follows above give the rate they want, (yaw, pitch, roll) in degrees/s; its size (the body's
+        // real angular speed) is capped at TURN_RATE except on the way back from the loop, where it faces its motion as
+        // fast as before (the cape trails opposite the motion), and the rate's change is limited to TURN_ACC per second.
+        // The whirlwind's spin is exempt from both.
+        const D = 180 / Math.PI, sp = Math.sin(pitch0);
+        const mag = (w) => Math.sqrt(Math.max(0, w[0] * w[0] + w[1] * w[1] + w[2] * w[2] - 2 * w[0] * w[2] * sp));
+        let w = [wrapA(cur.yaw - yaw0) * D / dt, (cur.pitch - pitch0) * D / dt, (cur.roll - roll0) * D / dt];
+        if (whirl <= 0.02) {
+          const m = mag(w);
+          if (!cur.ret && m > TURN_RATE) w = sc(w, TURN_RATE / m);
+          const w0 = cur.w || [0, 0, 0], dw = sub(w, w0), dm = mag(dw), maxDw = TURN_ACC * dt;
+          if (dm > maxDw) w = add(w0, sc(dw, maxDw / dm));
+          cur.yaw = wrapA(yaw0 + w[0] * dt / D); cur.pitch = pitch0 + w[1] * dt / D; cur.roll = roll0 + w[2] * dt / D;
+        }
+        cur.w = w;
+      }
       const height = (cur.p[1] - home[1]) / HS, air = smooth(0.06, 0.35, height);
       const hover = Math.sin(t * 1.8) * 0.03 * HS * air * reduce;
       cur.look = lerp(cur.look || 0, pdir ? Math.max(-0.6, Math.min(0.6, Math.atan2(pdir[0], pdir[2]) * 0.45)) : 0, k * 2);
@@ -1698,13 +1851,15 @@ function startGL(gl) {
                                                 S(0.2 * sz, 0.006, 0.15 * sz)), PAPER, scaleV(PAPER, 0.15), 0.2);
         }
       }
-      if (!cur.fly) {
+      if (!cur.fly && !cur.back) {
         const overRoof = Math.abs(cur.p[0]) < 2.75 && cur.p[2] > -1.5 && cur.p[2] < 1.3;
         if (overRoof) shadow(G, cur.p[0], cur.p[2], Math.max(0.1, (0.62 - height * 0.25) * HS), Math.max(0.08, (0.45 - height * 0.18) * HS),
                              Math.max(0.1, 0.55 - height * 0.3));
         const B = chain(G, T(cur.p[0], cur.p[1] + hover + breath * 0.008 * HS * reduce * (1 - air), cur.p[2]),
                         RY(cur.yaw), RX(cur.pitch), RZ(cur.roll), S(HS));
-        drawBug(B, { col, st, t, open: shellOpen, headYaw, headTilt, headPitch: headPitch + extraPitch, hands: cur.hands, feet,
+        dbg.bug = B;   // the roof hero, for the transition checks
+        cur.pDrawn = [B[12], B[13], B[14]];   // where it was drawn (the lift-off starts there)
+        heroDrawn(B, { col, st, t, open: shellOpen, headYaw, headTilt, headPitch: headPitch + extraPitch, hands: cur.hands, feet,
                      crate: cur.crate, paper: cur.paper, shades: 0, sad, pulse, talk: cur.talk, droop: sad ? 0.7 : 0, thinkDots: st === "thinking",
                      blink, gaze, breath, hero: 1, shield: cur.shield, spd: len(cur.v) / HS });
       }
@@ -1715,7 +1870,7 @@ function startGL(gl) {
     if (beachS > 0) {
       const bs = ease(beachS), G = chain(T(0, Y0, 0), S(bs), T(0, -Y0, 0));
       drawBeach(G, t, bs);
-      if (!cur.fly) {  // lying back on the sunbed, head tipped toward the viewer; sips every few seconds
+      if (!cur.fly && !cur.back) {  // lying back on the sunbed, head tipped toward the viewer; sips every few seconds
         const B = lieFrame(G, t);
         dbg.bug = B;
         const headYaw = Math.sin(t * 0.4) * 0.12 * reduce * (1 - sip), headTilt = 0.08 * (1 - sip), headPitch = LIE.pitch + 0.1 * sip;
@@ -1725,11 +1880,32 @@ function startGL(gl) {
         const glassW = sub(mouthW, sc(STRAW_TIP, bs * BUG_K));
         const hands = lieHands();
         hands[-1] = { ...hands[-1], up: lerpV(hands[-1].up, toBody(B, sub(glassW, xd(B, GLASS_OFF))), sip) };
-        const out = drawBug(B, { col, st: "idle", t, open: 0, neck: LIE.neck, headYaw, headTilt, headPitch,
+        const out = heroDrawn(B, { col, st: "idle", t, open: 0, neck: LIE.neck, headYaw, headTilt, headPitch,
                                  hands, feet: lieFeet(), crate: 0, paper: 0, shades: 1, sad: false, talk: cur.talk,
                                  pulse: 1, droop: 0.15, thinkDots: false, blink, gaze, breath: breath * 0.6 });
         drawCocktail(out[-1], B, bs * BUG_K, out.mouth, sip);
       }
+    }
+
+    if (cur.back) {
+      // leaving the beach: the one hero of this frame, between the last drawn frame and standing on the pad (the
+      // roof hero's own frame there, so the hand-over at the end does not jump)
+      const R = cur.back, e = retE, o0 = R.o0;
+      const B = blendFrame(R.B0, chain(T(home[0], home[1] + breath * 0.008 * HS * reduce, home[2]), RY(-0.3), S(HS)), e);
+      dbg.bug = B; cur.pDrawn = [B[12], B[13], B[14]];
+      const hands = {}, feet = {}, ground = 0.055 - HIP_H;
+      for (const sx of [-1, 1]) {
+        const h1 = handTargets(st, t, sx), h0 = o0.hands[sx];
+        hands[sx] = { up: lerpV(h0.up, h1.up, e), low: lerpV(h0.low, h1.low, e), reach: lerp(h0.reach || 1, 1, e) };
+        feet[sx] = lerpV(o0.feet[sx], st === "stuck" ? [sx * 0.2, ground, sx > 0 ? 0.34 : -0.2] : [sx * 0.2, ground, 0.08], e);
+      }
+      const yaw1 = gaze[0] * 0.18 + nz(t * 0.6, 2) * 0.05 * reduce + (cur.look || 0);
+      const tilt1 = nz(t * 0.6, 1) * 0.04 * reduce + (st === "thinking" ? Math.sin(t * 1.6) * 0.1 * reduce : 0);
+      const pitch1 = headPitch - gaze[1] * 0.08 + nz(t * 0.5, 7) * 0.03 * reduce;
+      heroDrawn(B, { col, st, t, open: shellOpen * e, headYaw: lerp(o0.headYaw || 0, yaw1, e), headTilt: lerp(o0.headTilt || 0, tilt1, e),
+                     headPitch: lerp(o0.headPitch || 0, pitch1, e), neck: (o0.neck || 0) * (1 - e), hands, feet, crate: 0, paper: 0,
+                     shades: (o0.shades || 0) * (1 - e), sad, pulse, talk: cur.talk, droop: lerp(o0.droop || 0, sad ? 0.7 : 0, e),
+                     thinkDots: st === "thinking" && e > 0.9, blink, gaze, breath, hero: lerp(o0.hero || 0, 1, e), shield: 0, spd: 0 });
     }
 
     if (cur.fly) {
@@ -1742,8 +1918,38 @@ function startGL(gl) {
       const STAND = HIP_H - 0.055;   // body origin above the soles when standing (body units)
       const pS = add(sc(add(footW[-1], footW[1]), 0.5), [0, STAND * BUG_K, 0]);   // standing on the seat
       const size = lerp(HS, BUG_K, smooth(1.14, 2.09, s));   // the city size to the beach size
-      let pos, yaw, tilt = 0, glide = 0, touch = 0, back = 0;
-      if (s < 1.15) {
+      let pos, yaw, tilt = 0, glide = 0, touch = 0, back = 0, pitch = 0, roll = 0;
+      if (SMOOTH && s < 2.1) {
+        // rise (0-1.5) from wherever it was, then hover (1.5-2.1) while the scenes swap; the glide from 2.1 is as before
+        const F = cur.fly, path = (x) => liftPath(F, pH, x), hYaw = (x) => -0.35 + hoverWob(x)[2];
+        pos = path(s);
+        const vel = sc(sub(path(s), path(s - 1e-3)), 1e3), hsp = Math.hypot(vel[0], vel[2]);
+        let w;
+        const D = 180 / Math.PI;
+        if (F.moving) {
+          // leaving the loop: it keeps facing its motion (the cape trails behind), turning toward the hover's yaw at
+          // the end of the rise; pitch and roll ease out. No rate cap, only the limit on the rate's change.
+          if (hsp > 0.4) F.vYaw = Math.atan2(vel[0], vel[2]);
+          const b = smooth(0.85, 1.35, s), tgt = angLerp(F.vYaw, hYaw(s), b);
+          const ff = b * wrapA(hYaw(s) - hYaw(s - 1e-3)) * 1e3 * D;   // follows the hover's wobble without lag
+          const g = (c) => (1 - Math.exp(-dt * c)) / Math.max(dt, 1e-6) * D;
+          w = [wrapA(tgt - F.yaw) * g(14) + ff, -F.pitch * g(4), -F.roll * g(4)];
+        } else {
+          // from standing: today's yaw path, pitch and roll to 0, at most FLY_TURN degrees/s
+          const tgt = s < RISE_T ? angLerp(F.yaw0, -0.35, liftFrac(s)) : hYaw(s), inv = D / Math.max(dt, 1e-6);
+          w = [wrapA(tgt - F.yaw) * inv, -F.pitch * inv, -F.roll * inv];
+        }
+        if (dt > 0) {
+          const sp = Math.sin(F.pitch);
+          const mag = (v) => Math.sqrt(Math.max(0, v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - 2 * v[0] * v[2] * sp));
+          const m = mag(w);
+          if (!F.moving && m > FLY_TURN) w = sc(w, FLY_TURN / m);
+          const dw = sub(w, F.w), dm = mag(dw), maxDw = TURN_ACC * dt;
+          if (dm > maxDw) w = add(F.w, sc(dw, maxDw / dm));
+          F.yaw = wrapA(F.yaw + w[0] * dt / D); F.pitch += w[1] * dt / D; F.roll += w[2] * dt / D; F.w = w;
+        }
+        yaw = F.yaw; pitch = F.pitch; roll = F.roll;
+      } else if (s < 1.15) {
         const e = smooth(0, 1, s / 1.15);
         pos = lerpV(p0, pH, e); pos[1] += Math.sin(Math.PI * e) * 0.35; yaw = angLerp(yaw0, -0.35, e);
       } else if (s < 2.1) {
@@ -1765,7 +1971,7 @@ function startGL(gl) {
           tilt = BED.back * smooth(0.08, 1, back);
         }
       }
-      const B = chain(T(...pos), RY(yaw), RX(tilt), S(size));
+      const B = chain(T(...pos), RY(yaw), RX(tilt + pitch), RZ(roll), S(size));
       dbg.bug = B;   // for the landing checks
       const dangle = (sx) => ({ up: [sx * 0.55, 0.15 + Math.sin(t * 9 + sx) * 0.05, 0.3], low: [sx * 0.5, -0.3, 0.3] });
       const balance = (sx) => ({ up: [sx * 0.7, 0.32, 0.25], low: [sx * 0.62, -0.08, 0.25] });   // arms out on touchdown
@@ -1781,9 +1987,9 @@ function startGL(gl) {
       if (s < 3.4) shadow(I(), pos[0], pos[2], Math.max(0.15, 0.6 - height * 0.25), Math.max(0.1, 0.45 - height * 0.2),
                           Math.max(0.1, 0.5 - height * 0.3) * (1 - glide));
       const settle = Math.sin(t * 0.4) * 0.12 * reduce * back;   // the resting pose's slow head turn, faded in
-      const out = drawBug(B, { col, st: "idle", t, open: 0, headYaw: settle, headTilt: 0.08 * back,
+      const out = heroDrawn(B, { col, st: "idle", t, open: 0, headYaw: settle, headTilt: 0.08 * back,
                                headPitch: lerp(lerp(-0.1, 0.12, reach), LIE.pitch, back), neck: LIE.neck * back, hands, feet,
-                               crate: 0, paper: 0, shades: smooth(0.55, 1, back), sad: false, talk: cur.talk, pulse: 1, droop: 0.15 * back,
+                               crate: 0, paper: 0, shades: smooth(0.15, 1, back), sad: false, talk: cur.talk, pulse: 1, droop: 0.15 * back,
                                thinkDots: false, blink, gaze: lerpV([0, 0.2], gaze, back), breath: breath * 0.6 * back,
                                hero: 1 - smooth(1.33, 2.66, s) });
       const glass = smooth(0.75, 1, back);
@@ -1795,6 +2001,7 @@ function startGL(gl) {
   }
   requestAnimationFrame(frame);
 }
+
 </script>
 </body>
 </html>

@@ -8,11 +8,12 @@
     "fonts": "node tools/copy_fonts.mjs",
     "csp": "node tools/csp.mjs",
     "scan": "node tools/prepublish_scan.mjs site",
-    "test:unit": "node --test tests/scan.test.mjs tests/csp.test.mjs tests/ai_reader.test.mjs",
+    "test:unit": "node --test tests/scan.test.mjs tests/csp.test.mjs tests/ai_reader.test.mjs tests/sync_ladybug.test.mjs",
     "test:e2e": "playwright test",
     "test": "npm run test:unit && npm run scan && npm run test:e2e",
     "ai-reader": "node tools/ai_reader_eval.mjs",
-    "og": "node tools/make_og.mjs"
+    "og": "node tools/make_og.mjs",
+    "sync-ladybug": "node tools/sync_ladybug.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.10.2",
